@@ -10,7 +10,20 @@
     body {
       padding: 0;
       margin: 0;
-      overflow:scroll;
+      overflow: hidden;
+      background: #0e1a2b; /* Same as the chart, so there's no white edge around it */
+    }
+    /* The chart scrolls inside this box when it's bigger than the screen. The page itself
+       never gets wider than the screen, so phones don't zoom out to fit it. */
+    main {
+      width: 100vw;
+      height: 100vh;
+      height: 100dvh;
+      overflow: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+    canvas {
+      display: block;
     }
   </style>
    <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/0.10.2/p5.js"></script>

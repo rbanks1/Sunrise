@@ -29,6 +29,14 @@ var sunriseHour = 0;
 var sunsetHour = 0;
 var noonPosition = (hourSeconds * 12) / lineScale;
 
+// The chart is laid out at this size and scaled to fit the screen (see fitCanvas)
+var chartWidth = 2000;
+var chartHeight = 850;
+var chartScale = 1;
+var minChartScale = 0.6; // Below this the labels get too small to read, so the page scrolls instead
+var chartMouseX = -1; // Mouse (or last tap) position in chart coordinates
+var chartMouseY = -1;
+
 // Colours
 var colorBackground;
 var colorHoursText;
@@ -176,7 +184,8 @@ function loadWeather() {
 function setup() {
   // Get the sunrise/Sunset details based on the latitude and longitude of Chertsey
   frameRate(30);
-  createCanvas(2000, 850);
+  createCanvas(chartWidth, chartHeight).parent(select("main"));
+  fitCanvas();
 
   todaysDate = moment();
 
@@ -246,6 +255,33 @@ function setup() {
   // Start loading the weather; the chart draws without it until it arrives
   loadWeather();
 
+  // On a small screen the chart is wider than the window, so start with today in view
+  scrollToToday();
+}
+
+// Scale the chart to the window. If the whole chart fits at a readable size (desktop),
+// show all of it. Otherwise (phones) fit it to the window height and let the page scroll
+// sideways, but never so small the labels can't be read.
+function fitCanvas() {
+  var fitAll = Math.min(windowWidth / chartWidth, windowHeight / chartHeight);
+  if (fitAll >= minChartScale) {
+    chartScale = Math.min(fitAll, 1);
+  } else {
+    chartScale = constrain(windowHeight / chartHeight, minChartScale, 1);
+  }
+  resizeCanvas(Math.round(chartWidth * chartScale), Math.round(chartHeight * chartScale));
+}
+
+function windowResized() {
+  fitCanvas();
+}
+
+function scrollToToday() {
+  var todayX = (offsetX + (todaysDate.dayOfYear() - 1) * daySeparation) * chartScale;
+  if (width > windowWidth) {
+    // Wait for the page to lay out the resized canvas before scrolling
+    setTimeout(() => select("main").elt.scrollTo(Math.max(0, todayX - windowWidth / 2), 0), 100);
+  }
 }
 
 // *** DRAW ***
@@ -253,7 +289,15 @@ function setup() {
 
 function draw() {
   background(colorBackground);
+  chartMouseX = mouseX / chartScale;
+  chartMouseY = mouseY / chartScale;
+  push();
+  scale(chartScale);
   var numberOfElement = 0;
+
+  // Left edge of the part of the chart on screen. When the chart scrolls (on phones),
+  // the title and hour labels stay at this edge so they're always visible.
+  var viewLeft = select("main").elt.scrollLeft / chartScale;
 
   //Draw title
   noStroke();
@@ -261,39 +305,37 @@ function draw() {
   textAlign(LEFT, CENTER);
   textSize(textSizeTitle);
   textStyle(BOLD);
-  text(titleText, 60, 55);
+  // Shrink the title if it's wider than the screen (narrow phones)
+  var titleRoom = windowWidth / chartScale - 80;
+  if (textWidth(titleText) > titleRoom) {
+    textSize((textSizeTitle * titleRoom) / textWidth(titleText));
+  }
+  text(titleText, viewLeft + 60, 55);
   textStyle(NORMAL);
 
   //Draw Sub Title
   noStroke();
   fill(colorSecondaryText);
   textSize(textSizeSubTitle);
-  text(subTitleText, 60, 90);
+  text(subTitleText, viewLeft + 60, 90);
 
-  //draw horizontal timelines
+  //draw horizontal timelines (their labels are drawn after the days, in drawHourLabels)
   for (let i = morningLimit; i < eveningLimit + 1; i++) {
-    noStroke();
-    fill(colorHoursText);
-    textAlign(RIGHT, CENTER);
-    textSize(textSizeHours);
-    var hourText = str_pad_left(i, 0, 2) + ":00";
     var hourLineY = (hourSeconds * i) / lineScale;
-    text(hourText, 45, hourLineY);
-
     stroke(colorHoursLine);
     if (i === 12) {
       strokeWeight(strokeWeightHoursNoon);
     } else {
       strokeWeight(strokeWeightHours);
     }
-    line(50, hourLineY, width, hourLineY);
+    line(50, hourLineY, chartWidth, hourLineY);
   }
 
 
   // Which day's column is the mouse over? (-1 if none)
   var hoveredDay = -1;
-  if (mouseY >= 0 && mouseY <= height) {
-    var mouseDay = Math.round((mouseX - offsetX) / daySeparation);
+  if (chartMouseY >= 0 && chartMouseY <= chartHeight) {
+    var mouseDay = Math.round((chartMouseX - offsetX) / daySeparation);
     if (mouseDay >= 0 && mouseDay < eachDay.length) {
       hoveredDay = mouseDay;
     }
@@ -470,9 +512,12 @@ function draw() {
   drawTemperatureScale(middle, LEFT);
   drawTemperatureScale(eachDay.length - 1, RIGHT);
 
+  drawHourLabels(viewLeft);
+
   if (hoveredDay >= 0) {
     drawTooltip(eachDay[hoveredDay]);
   }
+  pop();
 }
 
 // Draw 0°C, 10°C and 20°C labels on a day's bar, with a tick and an outline so they
@@ -500,6 +545,24 @@ function drawTemperatureScale(dayIndex, align) {
   noStroke();
 }
 
+// Hour labels down the left edge of the screen. When the chart has scrolled, they sit
+// on a strip of background so they read over the days underneath.
+function drawHourLabels(viewLeft) {
+  if (viewLeft > 0) {
+    noStroke();
+    fill(red(colorBackground), green(colorBackground), blue(colorBackground), 220);
+    rect(viewLeft, (hourSeconds * (morningLimit - 0.5)) / lineScale, 50,
+      (hourSeconds * (eveningLimit - morningLimit + 1)) / lineScale);
+  }
+  noStroke();
+  fill(colorHoursText);
+  textAlign(RIGHT, CENTER);
+  textSize(textSizeHours);
+  for (let i = morningLimit; i < eveningLimit + 1; i++) {
+    text(str_pad_left(i, 0, 2) + ":00", viewLeft + 45, (hourSeconds * i) / lineScale);
+  }
+}
+
 // Show the date, sunrise/sunset and typical temperatures for the day under the mouse
 function drawTooltip(day) {
   var lines = [
@@ -517,10 +580,18 @@ function drawTooltip(day) {
   var boxWidth = Math.max(...lines.map((l) => textWidth(l))) + padding * 2;
   var boxHeight = lines.length * lineHeight + padding * 2;
 
-  // Sit to the right of the mouse, or the left if it would go off the canvas
-  var boxX = mouseX + 15;
-  if (boxX + boxWidth > width) boxX = mouseX - 15 - boxWidth;
-  var boxY = constrain(mouseY - boxHeight / 2, 0, height - boxHeight);
+  // The part of the chart that's on screen (less than all of it when the page scrolls)
+  var scroller = select("main").elt;
+  var visibleLeft = scroller.scrollLeft / chartScale;
+  var visibleRight = Math.min(chartWidth, (scroller.scrollLeft + scroller.clientWidth) / chartScale);
+  var visibleTop = scroller.scrollTop / chartScale;
+  var visibleBottom = Math.min(chartHeight, (scroller.scrollTop + scroller.clientHeight) / chartScale);
+
+  // Sit to the right of the mouse, or the left if it would go off screen
+  var boxX = chartMouseX + 15;
+  if (boxX + boxWidth > visibleRight) boxX = chartMouseX - 15 - boxWidth;
+  boxX = Math.max(boxX, visibleLeft);
+  var boxY = constrain(chartMouseY - boxHeight / 2, visibleTop, visibleBottom - boxHeight);
 
   stroke(colorHoverLine);
   strokeWeight(1);
