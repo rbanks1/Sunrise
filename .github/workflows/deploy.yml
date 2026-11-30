@@ -2,14 +2,25 @@
 # Uses SFTP (encrypted) to the DreamHost server. Needs two repository secrets:
 #   SFTP_USERNAME - the DreamHost user that owns mrmatsumoto.com
 #   SFTP_PASSWORD - that user's password
-# Can also be run by hand from the Actions tab ("Run workflow").
+# Can also be run by hand from the Actions tab ("Run workflow"), with an option to only
+# test the connection (logs in and lists the live folder, uploads nothing).
 
 name: Deploy to mrmatsumoto.com
 
 on:
   push:
     branches: [master]
+    # Changes to only these don't affect the live page, so don't deploy for them
+    paths-ignore:
+      - ".github/**"
+      - "README.md"
+      - "images/**"
   workflow_dispatch:
+    inputs:
+      test_connection:
+        description: "Only test the connection (upload nothing)"
+        type: boolean
+        default: false
 
 # Never run two uploads at once
 concurrency:
@@ -33,29 +44,35 @@ jobs:
           mkdir -p ~/.ssh
           echo "ftp.mrmatsumoto.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMzN9sXrYPW0V2PqfLeUoDmGzwWX36Bk9lBt1Jm/8z3b" >> ~/.ssh/known_hosts
 
-      - name: Upload the page
+      - name: ${{ inputs.test_connection && 'Test the connection' || 'Upload the page' }}
         # Uploads everything except repo-only files. Files on the server that aren't in the
         # repo are left alone (no --delete), so nothing on the live site gets removed.
         env:
           SFTP_USERNAME: ${{ secrets.SFTP_USERNAME }}
-          LFTP_PASSWORD: ${{ secrets.SFTP_PASSWORD }} # read by lftp's --env-password
+          LFTP_PASSWORD: ${{ secrets.SFTP_PASSWORD }} # read by lftp's open --env-password
+          TEST_ONLY: ${{ inputs.test_connection }}
         run: |
-          lftp --env-password -u "$SFTP_USERNAME" -e "
+          if [ "$TEST_ONLY" = "true" ]; then
+            DEBUG="-d"
+            ACTION="cls -l mrmatsumoto.com/experiments/Sunrise/"
+          else
+            DEBUG=""
+            ACTION="mirror --reverse --verbose --exclude-glob .git/ --exclude-glob .gitignore --exclude-glob .github/ --exclude-glob _notes/ --exclude-glob images/ --exclude-glob README.md ./ mrmatsumoto.com/experiments/Sunrise/"
+          fi
+
+          # Settings first, then connect, then the action, so a login failure is reported
+          lftp $DEBUG -c "
+            set cmd:fail-exit yes;
             set sftp:connect-program 'ssh -a -x -o StrictHostKeyChecking=yes';
             set net:max-retries 2;
+            set net:reconnect-interval-base 5;
             set net:timeout 30;
-            mirror --reverse --verbose \
-              --exclude-glob .git/ \
-              --exclude-glob .gitignore \
-              --exclude-glob .github/ \
-              --exclude-glob _notes/ \
-              --exclude-glob images/ \
-              --exclude-glob README.md \
-              ./ mrmatsumoto.com/experiments/Sunrise/;
-            bye
-          " sftp://ftp.mrmatsumoto.com
+            open --env-password -u \"$SFTP_USERNAME\" sftp://ftp.mrmatsumoto.com;
+            $ACTION
+          "
 
       - name: Check the live page matches
+        if: ${{ !inputs.test_connection }}
         run: |
           sleep 5
           curl -sfL "https://www.mrmatsumoto.com/experiments/Sunrise/sketch.js?v=$GITHUB_SHA" -o live-sketch.js
