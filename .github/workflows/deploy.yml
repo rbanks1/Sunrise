@@ -1,0 +1,67 @@
+# Upload the page to www.mrmatsumoto.com/experiments/Sunrise/ whenever master is pushed.
+# Uses SFTP (encrypted) to the DreamHost server. Needs two repository secrets:
+#   SFTP_USERNAME - the DreamHost user that owns mrmatsumoto.com
+#   SFTP_PASSWORD - that user's password
+# Can also be run by hand from the Actions tab ("Run workflow").
+
+name: Deploy to mrmatsumoto.com
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+# Never run two uploads at once
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Install lftp
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq lftp
+
+      - name: Trust the server's SSH key
+        # Pinned so the upload only ever goes to the real server (from ssh-keyscan, Nov 2026).
+        # If DreamHost changes the key, the upload stops with a host key error: update this line.
+        run: |
+          mkdir -p ~/.ssh
+          echo "ftp.mrmatsumoto.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMzN9sXrYPW0V2PqfLeUoDmGzwWX36Bk9lBt1Jm/8z3b" >> ~/.ssh/known_hosts
+
+      - name: Upload the page
+        # Uploads everything except repo-only files. Files on the server that aren't in the
+        # repo are left alone (no --delete), so nothing on the live site gets removed.
+        env:
+          SFTP_USERNAME: ${{ secrets.SFTP_USERNAME }}
+          LFTP_PASSWORD: ${{ secrets.SFTP_PASSWORD }} # read by lftp's --env-password
+        run: |
+          lftp --env-password -u "$SFTP_USERNAME" -e "
+            set sftp:connect-program 'ssh -a -x -o StrictHostKeyChecking=yes';
+            set net:max-retries 2;
+            set net:timeout 30;
+            mirror --reverse --verbose \
+              --exclude-glob .git/ \
+              --exclude-glob .gitignore \
+              --exclude-glob .github/ \
+              --exclude-glob _notes/ \
+              --exclude-glob images/ \
+              --exclude-glob README.md \
+              ./ mrmatsumoto.com/experiments/Sunrise/;
+            bye
+          " sftp://ftp.mrmatsumoto.com
+
+      - name: Check the live page matches
+        run: |
+          sleep 5
+          curl -sfL "https://www.mrmatsumoto.com/experiments/Sunrise/sketch.js?v=$GITHUB_SHA" -o live-sketch.js
+          if cmp -s live-sketch.js sketch.js; then
+            echo "Live sketch.js matches this commit"
+          else
+            echo "Live sketch.js doesn't match this commit"
+            exit 1
+          fi
