@@ -1,23 +1,21 @@
 // SUNRISE/SUNSET. Copyright 2020. Richard Banks
 // See: http://www.mrmatsumoto.com/experiments/Sunrise/index.html
-// Drawing from the Sunrise Sunset API: https://sunrise-sunset.org/api
+// Sunrise/sunset times are calculated locally with SunCalc: https://github.com/mourner/suncalc
 // Could also (eventually) use MapQuest to do a location lookup:
 // https://developer.mapquest.com/documentation/geocoding-api/address/get/
 
 //#region *** GLOBAL VARIABLES ***
 
-var urls = [];
 var specialDays = [];
-var urlCount;
 var eachDay = [];
-var numberOfDays = 367;
+var numberOfDays; // Days in the current year, set in setup()
 var morningLimit = 4;
 var eveningLimit = 22;
 var latitude = 51.391924;
 var longitude = -0.50365;
 // Seattle lat=47.60357lng=-122.32945
 var titleText = "CHERTSEY, SURREY, UK";
-var subTitleText = "Sunrise & Sunsets in 2021";
+var subTitleText = "Sunrise & Sunsets in "; // Year is added in setup() from the data
 var todaysDate;
 var labelHeight = 0;
 var dataWeather;
@@ -25,7 +23,7 @@ var weatherLoaded = false;
 var offsetX = 100;
 var daySeparation = 5;
 var lineScale = 100;
-var weatherScale = 5;
+var weatherScale = 9; // Pixels per degree. 9 is about the most that keeps the band inside the daylight bars
 var hourSeconds = 60 * 60;
 var sunriseHour = 0;
 var sunsetHour = 0;
@@ -37,6 +35,14 @@ var colorHoursText;
 var colorHoursLine;
 var colorWeekdayLines;
 var colorWeekendLines;
+var colorHoverLine;
+var colorDayEndDots;
+var colorTempLabels;
+var colorAvgDot;
+var temperatureColours; // One colour per 5-degree section, hottest (35-40) first
+var colorSecondaryText;
+var colorTooltipBackground;
+var colorTooltipText;
 var colorNewMonthText;
 var colorNewMonthLine;
 var colorSunriseNewHourText;
@@ -51,13 +57,16 @@ var colorMinTemp;
 var colorAvgTemp;
 
 // Text Sizes
+// A clear size scale: title > months and temperatures > special days > hours and hour changes
 var textSizeBody = 16;
-var textSizeTitle = 30;
-var textSizeSubTitle = 18;
-var textSizeMonths = 12;
+var textSizeTitle = 36;
+var textSizeSubTitle = 16;
+var textSizeMonths = 14;
+var textSizeTemperatures = 13;
+var textSizeSpecialDay = 11;
 var textSizeHours = 10;
-var textSizeNewHour = textSizeHours;
-var textSizeSpecialDay = textSizeHours;
+var textSizeNewHour = 9;
+var textSizeTooltip = 12;
 
 // Line Weights
 var strokeWeightMonth = 0.1;
@@ -72,26 +81,96 @@ var strokeWeightNewHourConnectionLine = 0.5;
 // Circle Sizes
 var circleSizeSpecialDay = 6;
 var circleSizeNewHour = 6;
+var circleSizeDayEnd = 4;
 
 //#endregion
 
 // *** SETUP ***
 // ---------------------------------
 
-// Load the weather data
-function preload() {
-  // I've downloaded one year's weather data for Chertsey from https://www.visualcrossing.com/weather/weather-data-services
-  // into a weatherArray.json.  Data columns in the JSON file are: Name,	Period,	Maximum Temperature,	Minimum Temperature,	Temperature,	Wind Chill,
-  // Heat Index,	Precipitation,	Snow,	Snow Depth,	Wind Speed, Wind Gust,	Visibility,
-  // Cloud Cover, Relative Humidity, Contributing Stations
-  // Load the weather into dataWeather
-  var url = "weatherArray.json";
-  dataWeather = loadJSON(url, loadedEntities);
-}
+// Load the typical weather for each date of the year.
+// Gets daily max/min/mean temperatures for the last few full years (weatherYears) from
+// the free Open-Meteo historical API (https://open-meteo.com/en/docs/historical-weather-api)
+// and averages them for each calendar date, including the days either side
+// (weatherSmoothingDays) to smooth out the noise. Only recent years are used because
+// temperatures are rising (about 0.45°C a decade here), so a longer average runs cold.
+// dataWeather ends up keyed by "MM-DD", e.g. dataWeather["07-20"] = { max: 22.2, min: 13.8, avg: 18.2 }.
+// The averages are kept in localStorage so they're only fetched once a year per location.
+var weatherYears = 10;
+var weatherSmoothingDays = 7;
 
-// Verify the weather data is loaded
-function loadedEntities() {
-  weatherLoaded = true;
+function loadWeather() {
+  var endYear = moment().year() - 1;
+  var startYear = endYear - weatherYears + 1;
+  var cacheKey =
+    "sunriseWeather:" + latitude + "," + longitude + ":" + startYear + "-" + endYear +
+    ":smooth" + weatherSmoothingDays;
+
+  var cached = localStorage.getItem(cacheKey);
+  if (cached) {
+    dataWeather = JSON.parse(cached);
+    weatherLoaded = true;
+    return;
+  }
+
+  var url =
+    "https://archive-api.open-meteo.com/v1/archive?latitude=" + latitude +
+    "&longitude=" + longitude +
+    "&start_date=" + startYear + "-01-01" +
+    "&end_date=" + endYear + "-12-31" +
+    "&daily=temperature_2m_max,temperature_2m_min,temperature_2m_mean" +
+    "&timezone=auto";
+
+  fetch(url)
+    .then((response) => response.json())
+    .then((json) => {
+      var daily = json.daily;
+      var totals = {};
+      for (let i = 0; i < daily.time.length; i++) {
+        var max = daily.temperature_2m_max[i];
+        var min = daily.temperature_2m_min[i];
+        var avg = daily.temperature_2m_mean[i];
+        if (max === null || min === null || avg === null) continue;
+        var key = daily.time[i].slice(5); // "YYYY-MM-DD" -> "MM-DD"
+        totals[key] = totals[key] || { max: 0, min: 0, avg: 0, count: 0 };
+        totals[key].max += max;
+        totals[key].min += min;
+        totals[key].avg += avg;
+        totals[key].count++;
+      }
+
+      // Every "MM-DD" in calendar order (2024 is a leap year, so 02-29 is included)
+      var dates = [];
+      for (let day = moment("2024-01-01"); day.year() === 2024; day.add(1, "day")) {
+        dates.push(day.format("MM-DD"));
+      }
+
+      // Average each date together with the days either side, wrapping round the
+      // year end. Totals are pooled, so 02-29 (fewer samples) gets weighted fairly.
+      var averages = {};
+      for (let i = 0; i < dates.length; i++) {
+        var pooled = { max: 0, min: 0, avg: 0, count: 0 };
+        for (let j = -weatherSmoothingDays; j <= weatherSmoothingDays; j++) {
+          var t = totals[dates[(i + j + dates.length) % dates.length]];
+          if (!t) continue;
+          pooled.max += t.max;
+          pooled.min += t.min;
+          pooled.avg += t.avg;
+          pooled.count += t.count;
+        }
+        if (pooled.count === 0) continue;
+        averages[dates[i]] = {
+          max: pooled.max / pooled.count,
+          min: pooled.min / pooled.count,
+          avg: pooled.avg / pooled.count,
+        };
+      }
+
+      dataWeather = averages;
+      weatherLoaded = true;
+      localStorage.setItem(cacheKey, JSON.stringify(averages));
+    })
+    .catch((error) => console.error("Couldn't load weather data", error));
 }
 
 function setup() {
@@ -102,25 +181,32 @@ function setup() {
   todaysDate = moment();
 
   //#region Colors
-  // Setup colors http://designermag.org/wp-content/uploads/2014/02/CSS-Colors.jpg
-  colorBackground = color("steelblue"); //180
-  colorHoursText = color("white");
-  colorHoursLine = color("white");
-  colorWeekdayLines = color(220);
-  colorWeekendLines = color("white");
-  colorNewMonthText = color("white");
-  colorNewMonthLine = color("white");
-  colorSunriseNewHourText = color("yellow");
-  colorSunriseNewHourLine = color("yellow");
+  // A dark "night" background with faint warm "daylight" bars, so the temperature colours stand out
+  colorBackground = color("#0e1a2b");
+  colorTitleText = color("#e8eef5");
+  colorSecondaryText = color(232, 238, 245, 150); // Hours and subtitle: quieter than the main labels
+  colorHoursText = colorSecondaryText;
+  colorHoursLine = color(255, 255, 255, 90);
+  colorWeekdayLines = color(255, 236, 160, 10);
+  colorWeekendLines = color(255, 236, 160, 10);
+  colorHoverLine = color("gold"); // Column under the mouse
+  colorDayEndDots = color(255, 220, 120, 130); // Dots at sunrise and sunset
+  colorTooltipBackground = color(20, 40, 70, 230);
+  colorTooltipText = color("white");
+  colorNewMonthText = color("#e8eef5");
+  colorNewMonthLine = color("#e8eef5");
+  colorSunriseNewHourText = color("#ffd166");
+  colorSunriseNewHourLine = color("#ffd166");
   colorSunsetNewHourText = colorSunriseNewHourText;
   colorSunsetNewHourLine = colorSunriseNewHourLine;
-  colorSpecialDayText = color("paleturquoise"); //lime
-  colorSpecialDayLine = color("paleturquoise");
-  colorTitleText = color("white");
+  colorSpecialDayText = color("#8ecae6");
+  colorSpecialDayLine = color("#8ecae6");
   colorTodayLine = color("red");
-  colorMaxTemp = color("darkorange");
-  colorMinTemp = color("aqua");
-  colorAvgTemp = color("mediumorchid");
+  colorAvgDot = color("white");
+  colorTempLabels = color("#e8eef5");
+  // One colour per 5-degree section, hottest (35-40) first. Warm colours are saturated,
+  // cold ones pale, so they all stand out against the dark background.
+  temperatureColours = ["#d7191c", "#f0532b", "#fd8d3c", "#fdc04d", "#fee867", "#b8e186", "#66c2a4", "#9ecae1", "#c6dbef", "#f0f0ff"];
   //#endregion
 
   //#region Special Days
@@ -144,38 +230,22 @@ function setup() {
   specialDays.push(new specialDay("07-04", "July 4th", "⚐", 40));
   //#endregion
 
-  // Set up an array of URLS for the days I want sunset/sunrise data for
-  // This is currently every day of the year from January 1st
-
-  for (let i = 1; i < numberOfDays; i++) {
-    var date = moment().dayOfYear(i).format("YYYY-MM-DD");
-    urls.push(
-      "https://api.sunrise-sunset.org/json?lat=" +
-        latitude +
-        "&lng=" +
-        longitude +
-        "&date=" +
-        date +
-        "&formatted=0"
-    );
+  // Calculate sunrise/sunset for every day of the year from January 1st,
+  // locally with SunCalc (https://github.com/mourner/suncalc).
+  // Use midday so SunCalc picks the right day's sunrise and sunset.
+  numberOfDays = moment().isLeapYear() ? 366 : 365;
+  for (let i = 1; i <= numberOfDays; i++) {
+    var date = moment().dayOfYear(i).hour(12).minute(0).second(0).toDate();
+    var times = SunCalc.getTimes(date, latitude, longitude);
+    eachDay.push(new dayData(times.sunrise, times.sunset));
   }
 
-  urlCount = urls.length;
+  // Show the year the data is for in the subtitle
+  subTitleText += eachDay[0].sunrise.year();
 
-  var url = urls.shift();
-  httpGet(url, "jsonp", false, resultFromCall); // Kick off getting data for the first URL
-}
+  // Start loading the weather; the chart draws without it until it arrives
+  loadWeather();
 
-// Called every time sunrise/sunset data is returned from the web service
-function resultFromCall(response) {
-  // when the HTTP request completes, populate the variable that holds the
-  // sunrise and sunset data used in the visualization.
-  sunriseSunset = response;
-  eachDay.push(new dayData(response.results.sunrise, response.results.sunset));
-  if (urls.length > 0) {
-    var url = urls.shift();
-    httpGet(url, "jsonp", false, resultFromCall);
-  }
 }
 
 // *** DRAW ***
@@ -190,11 +260,13 @@ function draw() {
   fill(colorTitleText);
   textAlign(LEFT, CENTER);
   textSize(textSizeTitle);
-  text(titleText, 60, 60);
+  textStyle(BOLD);
+  text(titleText, 60, 55);
+  textStyle(NORMAL);
 
   //Draw Sub Title
   noStroke();
-  fill(colorTitleText);
+  fill(colorSecondaryText);
   textSize(textSizeSubTitle);
   text(subTitleText, 60, 90);
 
@@ -217,12 +289,15 @@ function draw() {
     line(50, hourLineY, width, hourLineY);
   }
 
-  //draw temperature markers at left
-  textAlign(RIGHT, CENTER);
-  text("-10 ℃", 80, noonPosition - -10 * weatherScale);
-  text("0 ℃", 80, noonPosition - 0 * weatherScale);
-  text("10 ℃", 80, noonPosition - 10 * weatherScale);
-  text("20 ℃", 80, noonPosition - 20 * weatherScale);
+
+  // Which day's column is the mouse over? (-1 if none)
+  var hoveredDay = -1;
+  if (mouseY >= 0 && mouseY <= height) {
+    var mouseDay = Math.round((mouseX - offsetX) / daySeparation);
+    if (mouseDay >= 0 && mouseDay < eachDay.length) {
+      hoveredDay = mouseDay;
+    }
+  }
 
   //Repeat for each day
   eachDay.forEach((element) => {
@@ -255,11 +330,13 @@ function draw() {
       fill(colorNewMonthText);
       textAlign(CENTER, BOTTOM);
       textSize(textSizeMonths);
+      textStyle(BOLD);
       text(
         element.sunrise.format("MMM").toUpperCase(),
         elementX,
         (hourSeconds * 3.8) / lineScale
       );
+      textStyle(NORMAL);
     }
 
     //Draw default line for this day
@@ -268,7 +345,9 @@ function draw() {
     // Is it a Saturday or Sunday? If so, make the bars a different colour
     var dayOfTheWeek = element.sunrise.day();
 
-    if (
+    if (numberOfElement === hoveredDay) {
+      stroke(colorHoverLine);
+    } else if (
       element.sunrise.format("YYYY MM DD") === todaysDate.format("YYYY MM DD")
     ) {
       stroke(colorTodayLine);
@@ -285,6 +364,12 @@ function draw() {
       elementX,
       sunsetSeconds / lineScale
     );
+
+    // Mark the sunrise and sunset ends of the bar with a dot
+    noStroke();
+    fill(colorDayEndDots);
+    circle(elementX, sunriseSeconds / lineScale, circleSizeDayEnd);
+    circle(elementX, sunsetSeconds / lineScale, circleSizeDayEnd);
 
     // SUNRISE?
     // Is today's sunrise in a new hour? If so, mark the day of the month
@@ -369,16 +454,85 @@ function draw() {
     });
 
     // WEATHER
-    // Draw temperature lines
-    if (weatherLoaded) {
-      var maxToday = dataWeather[numberOfElement][2];
-      var minToday = dataWeather[numberOfElement][3];
-      var avgToday = dataWeather[numberOfElement][4];
-      drawWeatherBands(maxToday, minToday, avgToday, elementX);
+    // Draw the typical temperatures for this date
+    // (Skip dates with no data, otherwise the error stops the draw loop)
+    var weatherToday = weatherLoaded && dataWeather[element.sunrise.format("MM-DD")];
+    if (weatherToday) {
+      drawWeatherBands(weatherToday.max, weatherToday.min, weatherToday.avg, elementX);
     }
 
     numberOfElement++;
   });
+
+  // Temperature scale at the start, middle and end of the chart
+  var middle = Math.floor(eachDay.length / 2);
+  drawTemperatureScale(0, LEFT);
+  drawTemperatureScale(middle, LEFT);
+  drawTemperatureScale(eachDay.length - 1, RIGHT);
+
+  if (hoveredDay >= 0) {
+    drawTooltip(eachDay[hoveredDay]);
+  }
+}
+
+// Draw 0°C, 10°C and 20°C labels on a day's bar, with a tick and an outline so they
+// read over the temperature bars. Labels that would be above sunrise are skipped.
+// align is LEFT (text to the right of the tick) or RIGHT (text to the left).
+function drawTemperatureScale(dayIndex, align) {
+  var day = eachDay[dayIndex];
+  var x = offsetX + dayIndex * daySeparation;
+  var sunriseY = (day.sunrise.hours() * 3600 + day.sunrise.minutes() * 60) / lineScale;
+  var textX = align === LEFT ? x + 6 : x - 6;
+
+  textSize(textSizeTemperatures);
+  textAlign(align, CENTER);
+  for (let temp = 0; temp <= 20; temp += 10) {
+    var y = noonPosition - temp * weatherScale;
+    if (y < sunriseY + 10) continue;
+    stroke(colorTempLabels);
+    strokeWeight(1);
+    line(x - 3, y, x + 3, y);
+    stroke(colorBackground);
+    strokeWeight(3);
+    fill(colorTempLabels);
+    text(temp + "°C", textX, y);
+  }
+  noStroke();
+}
+
+// Show the date, sunrise/sunset and typical temperatures for the day under the mouse
+function drawTooltip(day) {
+  var lines = [
+    day.sunrise.format("ddd D MMM"),
+    "Sunrise " + day.sunrise.format("HH:mm") + "   Sunset " + day.sunset.format("HH:mm"),
+  ];
+  var weather = weatherLoaded && dataWeather[day.sunrise.format("MM-DD")];
+  if (weather) {
+    lines.push("Max " + weather.max.toFixed(1) + " ℃   Min " + weather.min.toFixed(1) + " ℃");
+  }
+
+  textSize(textSizeTooltip);
+  var lineHeight = textSizeTooltip + 4;
+  var padding = 8;
+  var boxWidth = Math.max(...lines.map((l) => textWidth(l))) + padding * 2;
+  var boxHeight = lines.length * lineHeight + padding * 2;
+
+  // Sit to the right of the mouse, or the left if it would go off the canvas
+  var boxX = mouseX + 15;
+  if (boxX + boxWidth > width) boxX = mouseX - 15 - boxWidth;
+  var boxY = constrain(mouseY - boxHeight / 2, 0, height - boxHeight);
+
+  stroke(colorHoverLine);
+  strokeWeight(1);
+  fill(colorTooltipBackground);
+  rect(boxX, boxY, boxWidth, boxHeight, 4);
+
+  noStroke();
+  fill(colorTooltipText);
+  textAlign(LEFT, TOP);
+  for (let i = 0; i < lines.length; i++) {
+    text(lines[i], boxX + padding, boxY + padding + i * lineHeight);
+  }
 }
 
 // *** EVENTS ***
@@ -395,62 +549,29 @@ function keyReleased() {
 
 // Figure out the weather bands of colour based on the maximum and minimum temperature for the day
 function drawWeatherBands(max, min, avg, x) {
-  var coloursSection = [
-    "red",
-    "orangered",
-    "orange",
-    "gold",
-    "yellow",
-    "lime",
-    "green",
-    "royalblue",
-    "blue",
-    "mediumpurple",
-  ];
+  var coloursSection = temperatureColours;
   var currentTemp = 40.0;
-  var avgColour;
 
+  // Each day's temperatures are a thin bar on top of that day's bar
   strokeCap(SQUARE);
-
+  strokeWeight(strokeWeightDefault);
+  noFill();
   for (var section = 0; section < 10; section++) {
-    noFill();
-    stroke(color(coloursSection[section]));
-    strokeWeight(strokeWeightDefault);
-    if (max > currentTemp && min < currentTemp - 5.0) {
-      line(
-        x,
-        noonPosition - currentTemp * weatherScale,
-        x,
-        noonPosition - (currentTemp - 5.0) * weatherScale
-      );
-    } else if (max <= currentTemp && max >= currentTemp - 5.0) {
-      line(
-        x,
-        noonPosition - max * weatherScale,
-        x,
-        noonPosition - (currentTemp - 5.0) * weatherScale
-      );
-    } else if (min <= currentTemp && min >= currentTemp - 5.0) {
-      line(
-        x,
-        noonPosition - currentTemp * weatherScale,
-        x,
-        noonPosition - min * weatherScale
-      );
+    // The part of this 5-degree section that falls between min and max
+    var top = Math.min(max, currentTemp);
+    var bottom = Math.max(min, currentTemp - 5.0);
+    if (top > bottom) {
+      stroke(coloursSection[section]);
+      line(x, noonPosition - top * weatherScale, x, noonPosition - bottom * weatherScale);
     }
-
-    if (avg <= currentTemp && avg >= currentTemp - 5) {
-      avgColour = color(coloursSection[section]);
-    }
-
     currentTemp = currentTemp - 5.0;
   }
+  strokeCap(ROUND);
 
-  fill("white");
+  // Average temperature
+  fill(colorAvgDot);
   noStroke();
   ellipse(x, noonPosition - avg * weatherScale, 3);
-
-  strokeCap(ROUND);
 }
 
 // Convert seconds into well formatted hours, minutes and seconds (HH:MM:SS) 
